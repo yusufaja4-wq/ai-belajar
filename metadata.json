@@ -1,0 +1,6 @@
+{
+  "name": "AI STUDY MASTER",
+  "description": "Your Personal AI Professor — Ruang belajar akademik pribadi untuk membaca kitab, menganalisis materi, membuat ringkasan, menerjemahkan bahasa Arab, dan mempersiapkan ujian.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

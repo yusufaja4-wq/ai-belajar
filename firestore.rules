@@ -1,0 +1,721 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Safety Net: Default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function optionalStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || data[key] is timestamp;
+    }
+
+    function optionalBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+
+    function optionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function optionalEnum(data, key, allowed) {
+      return !(key in data) || data[key] == null || data[key] in allowed;
+    }
+
+    function boundedStringList(listVal, maxItems) {
+      return listVal is list && listVal.size() <= maxItems && (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    // ---- Entity Validation Blueprints (No resource/existing/diff references) ----
+    function isValidUser(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && validStr(data.displayName, 1, 120)
+        && data.role in ['student', 'scholar']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && validStr(data.email, 3, 200)
+        && validStr(data.displayName, 1, 120)
+        && validStr(data.academicRole, 0, 120)
+        && validStr(data.bio, 0, 600)
+        && optionalStr(data, 'avatarUrl', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.language in ['id', 'en', 'ar']
+        && data.theme in ['dark', 'light']
+        && data.dailyGoalMinutes is number
+        && data.dailyGoalMinutes >= 10 && data.dailyGoalMinutes <= 360
+        && data.notifyStudyReminder is bool
+        && data.notifyWeeklySummary is bool
+        && data.notifySoundEffects is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && validStr(data.name, 1, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocument(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && validStr(data.title, 1, 200)
+        && validStr(data.fileName, 1, 240)
+        && data.fileType in ['PDF', 'DOCX', 'PPTX', 'TXT', 'JPG', 'PNG']
+        && data.fileSizeBytes is number
+        && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 52428800
+        && data.category in ['Kitab Klasik', 'Tafsir & Hadits', 'Fiqih & Ushul', 'Bahasa Arab', 'Sains & Teknologi', 'Umum']
+        && optionalStr(data, 'folderId', 128)
+        && data.progress is number
+        && data.progress >= 0 && data.progress <= 100
+        && data.analysisStatus in ['belum_dianalisis', 'catatan_pribadi', 'dianalisis_ai']
+        && optionalStr(data, 'previewText', 12000)
+        && optionalEnum(data, 'processingStatus', ['waiting', 'uploading', 'processing', 'extracting', 'ocr_processing', 'completed', 'failed'])
+        && optionalEnum(data, 'ocrStatus', ['not_needed', 'pending', 'processing', 'completed', 'partial', 'failed'])
+        && optionalNumber(data, 'totalPages', 0, 5000)
+        && optionalNumber(data, 'processedPages', 0, 5000)
+        && optionalNumber(data, 'progressPercent', 0, 100)
+        && optionalNumber(data, 'totalChunks', 0, 15000)
+        && optionalStr(data, 'errorMessage', 1000)
+        && optionalBool(data, 'hasArabic')
+        && optionalStr(data, 'storageKey', 200)
+        && optionalStr(data, 'mimeType', 120)
+        && optionalStr(data, 'sha256', 80)
+        && (!( 'detectedLanguages' in data ) || data.detectedLanguages == null || boundedStringList(data.detectedLanguages, 10))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && optionalTimestamp(data, 'lastOpenedAt');
+    }
+
+    function isValidDocumentPage(data, userId, docId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.documentId == docId
+        && data.pageNumber is number
+        && data.pageNumber >= 1 && data.pageNumber <= 5000
+        && validStr(data.contentText, 0, 30000)
+        && optionalBool(data, 'ocrUsed')
+        && optionalEnum(data, 'ocrStatus', ['not_needed', 'pending', 'processing', 'completed', 'partial', 'failed'])
+        && optionalBool(data, 'hasArabic')
+        && optionalEnum(data, 'direction', ['ltr', 'rtl'])
+        && optionalNumber(data, 'unreadableCount', 0, 5000)
+        && optionalEnum(data, 'extractionMethod', ['pdf_text', 'ocr_gemini', 'docx', 'pptx', 'txt', 'manual'])
+        && optionalStr(data, 'sectionTitle', 240)
+        && optionalNumber(data, 'charCount', 0, 50000)
+        && (!( 'headings' in data ) || data.headings == null || boundedStringList(data.headings, 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentChapter(data, userId, docId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.documentId == docId
+        && validStr(data.title, 1, 240)
+        && data.level is number
+        && data.level >= 1 && data.level <= 4
+        && data.pageNumber is number
+        && data.pageNumber >= 1 && data.pageNumber <= 5000
+        && data.orderIndex is number
+        && data.orderIndex >= 0 && data.orderIndex <= 5000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDocumentChunk(data, userId, docId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.documentId == docId
+        && validStr(data.documentTitle, 1, 200)
+        && data.chunkIndex is number
+        && data.chunkIndex >= 0 && data.chunkIndex <= 15000
+        && data.pageStart is number
+        && data.pageStart >= 1 && data.pageStart <= 5000
+        && data.pageEnd is number
+        && data.pageEnd >= data.pageStart && data.pageEnd <= 5000
+        && optionalStr(data, 'chapterTitle', 240)
+        && validStr(data.contentText, 1, 8000)
+        && optionalBool(data, 'hasArabic')
+        && data.charCount is number
+        && data.charCount >= 1 && data.charCount <= 8000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudyMaterial(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && optionalStr(data, 'documentId', 128)
+        && validStr(data.title, 1, 200)
+        && validStr(data.subject, 0, 100)
+        && data.materialType in ['modul', 'ringkasan', 'catatan_arab', 'latihan']
+        && validStr(data.content, 0, 15000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && optionalStr(data, 'documentId', 128)
+        && optionalEnum(data, 'scope', ['single', 'multi', 'library', 'general'])
+        && optionalEnum(data, 'responseMode', ['simple', 'academic', 'detailed', 'teacher', 'exam'])
+        && (!('documentIds' in data) || data.documentIds == null || boundedStringList(data.documentIds, 12))
+        && validStr(data.title, 1, 160)
+        && data.messageCount is number
+        && data.messageCount >= 0 && data.messageCount <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, conversationId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.conversationId == conversationId
+        && data.role in ['user', 'assistant', 'system_notice']
+        && validStr(data.content, 1, 20000)
+        && optionalEnum(data, 'mode', ['simple', 'academic', 'detailed', 'teacher', 'exam'])
+        && optionalEnum(data, 'smartTool', ['explain', 'summarize', 'examples', 'simpler', 'deeper', 'compare', 'questions', 'references'])
+        && optionalStr(data, 'sourcesJson', 30000)
+        && optionalBool(data, 'notFoundInSource')
+        && optionalStr(data, 'model', 80)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAnalysisResult(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && validStr(data.documentId, 1, 128)
+        && validStr(data.summary, 0, 10000)
+        && validStr(data.deepAnalysis, 0, 15000)
+        && boundedStringList(data.keyPoints, 50)
+        && data.importantTerms is list
+        && data.importantTerms.size() <= 50
+        && (data.importantTerms.size() == 0 || data.importantTerms[0] is map)
+        && validStr(data.conclusion, 0, 6000)
+        && data.source in ['manual', 'ai_pending', 'ai_gemini']
+        && optionalStr(data, 'structuredReportJson', 250000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyNote(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && optionalStr(data, 'documentId', 128)
+        && validStr(data.title, 1, 200)
+        && validStr(data.subject, 1, 100)
+        && validStr(data.content, 0, 15000)
+        && boundedStringList(data.keyTakeaways, 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFlashcard(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && validStr(data.deck, 1, 100)
+        && validStr(data.front, 1, 1000)
+        && validStr(data.back, 1, 2500)
+        && optionalStr(data, 'arabicHint', 500)
+        && data.mastery in ['baru', 'ulangi', 'lumayan', 'hafal']
+        && optionalTimestamp(data, 'lastReviewedAt')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuizResult(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.mode in ['quiz', 'exam']
+        && validStr(data.topic, 1, 160)
+        && data.score is number && data.score >= 0 && data.score <= 500
+        && data.total is number && data.total >= 1 && data.total <= 500
+        && data.score <= data.total
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.createdAt is timestamp;
+    }
+
+    function isValidQuizQuestion(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.mode in ['quiz', 'exam']
+        && validStr(data.topic, 1, 120)
+        && validStr(data.question, 1, 1000)
+        && optionalStr(data, 'arabicText', 600)
+        && data.options is list && data.options.size() == 4
+        && data.options[0] is string
+        && data.correctIndex is number && data.correctIndex >= 0 && data.correctIndex <= 3
+        && validStr(data.explanation, 0, 1500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLearningProgress(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && optionalStr(data, 'documentId', 128)
+        && data.moduleType in ['dokumen', 'arab', 'flashcard', 'quiz', 'mindmap']
+        && data.completionPercent is number && data.completionPercent >= 0 && data.completionPercent <= 100
+        && data.minutesSpent is number && data.minutesSpent >= 0 && data.minutesSpent <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyHistory(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.type in ['upload', 'baca', 'catatan', 'chat', 'arab', 'mindmap', 'flashcard', 'quiz', 'perpustakaan', 'pengaturan', 'auth']
+        && validStr(data.title, 1, 200)
+        && validStr(data.description, 0, 500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTutorSession(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && data.language in ['id', 'en', 'ar']
+        && data.status in ['ready', 'preview', 'ended']
+        && validStr(data.notes, 0, 4000)
+        && data.transcriptCount is number && data.transcriptCount >= 0 && data.transcriptCount <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidArabicEntry(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && validStr(data.title, 1, 200)
+        && validStr(data.source, 0, 160)
+        && validStr(data.withHarakat, 1, 4000)
+        && validStr(data.withoutHarakat, 1, 4000)
+        && validStr(data.sentenceTranslation, 0, 4000)
+        && validStr(data.paragraphTranslation, 0, 6000)
+        && validStr(data.nahwuNotes, 0, 4000)
+        && validStr(data.sharafNotes, 0, 4000)
+        && validStr(data.irabSummary, 0, 4000)
+        && validStr(data.syarahKitab, 0, 6000)
+        && data.words is list && data.words.size() <= 100
+        && (data.words.size() == 0 || data.words[0] is map)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMindMapNode(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && optionalStr(data, 'parentId', 128)
+        && validStr(data.title, 1, 160)
+        && validStr(data.description, 0, 600)
+        && optionalStr(data, 'category', 60)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Collection Rules ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isVerifiedOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().role == 'student'
+        && incoming().keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      // PII-isolated Private Profile
+      match /private/profile {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isVerifiedOwner(userId)
+          && isValidUserProfile(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'email', 'displayName', 'academicRole', 'bio', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'academicRole', 'bio', 'avatarUrl', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isVerifiedOwner(userId)
+          && isValidUserProfile(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'academicRole', 'bio', 'avatarUrl', 'updatedAt']);
+      }
+
+      // User Settings
+      match /settings/preferences {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isVerifiedOwner(userId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'language', 'theme', 'dailyGoalMinutes', 'notifyStudyReminder', 'notifyWeeklySummary', 'notifySoundEffects', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'language', 'theme', 'dailyGoalMinutes', 'notifyStudyReminder', 'notifyWeeklySummary', 'notifySoundEffects', 'updatedAt'])
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isVerifiedOwner(userId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['language', 'theme', 'dailyGoalMinutes', 'notifyStudyReminder', 'notifyWeeklySummary', 'notifySoundEffects', 'updatedAt']);
+      }
+
+      // Folders
+      match /folders/{folderId} {
+        allow get: if isValidId(userId) && isValidId(folderId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(folderId) && isVerifiedOwner(userId)
+          && isValidFolder(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'name', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'name', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(folderId) && isVerifiedOwner(userId)
+          && isValidFolder(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(folderId) && isVerifiedOwner(userId);
+      }
+
+      // Documents, Pages, Chapters (TOC), and AI Chunks
+      match /documents/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(docId) && isVerifiedOwner(userId)
+          && isValidDocument(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'title', 'fileName', 'fileType', 'fileSizeBytes', 'category', 'progress', 'analysisStatus', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly([
+            'uid', 'title', 'fileName', 'fileType', 'fileSizeBytes', 'category', 'folderId', 'progress', 'analysisStatus',
+            'previewText', 'processingStatus', 'ocrStatus', 'totalPages', 'processedPages', 'progressPercent',
+            'totalChunks', 'errorMessage', 'detectedLanguages', 'hasArabic', 'storageKey', 'mimeType', 'sha256',
+            'createdAt', 'updatedAt', 'lastOpenedAt'
+          ])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && isVerifiedOwner(userId)
+          && isValidDocument(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'folderId', 'progress', 'analysisStatus', 'previewText',
+            'processingStatus', 'ocrStatus', 'totalPages', 'processedPages', 'progressPercent',
+            'totalChunks', 'errorMessage', 'detectedLanguages', 'hasArabic', 'storageKey', 'mimeType', 'sha256',
+            'lastOpenedAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(docId) && isVerifiedOwner(userId);
+
+        match /pages/{pageId} {
+          allow get: if isValidId(userId) && isValidId(docId) && isValidId(pageId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(docId) && isValidId(pageId) && isVerifiedOwner(userId)
+            && isValidDocumentPage(incoming(), userId, docId)
+            && incoming().keys().hasAll(['uid', 'documentId', 'pageNumber', 'contentText', 'createdAt', 'updatedAt'])
+            && incoming().keys().hasOnly([
+              'uid', 'documentId', 'pageNumber', 'contentText', 'ocrUsed', 'ocrStatus', 'hasArabic',
+              'direction', 'unreadableCount', 'extractionMethod', 'sectionTitle', 'headings', 'charCount',
+              'createdAt', 'updatedAt'
+            ])
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/documents/$(docId));
+          allow update: if isValidId(userId) && isValidId(docId) && isValidId(pageId) && isVerifiedOwner(userId)
+            && isValidDocumentPage(incoming(), userId, docId)
+            && incoming().uid == existing().uid
+            && incoming().documentId == existing().documentId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'contentText', 'pageNumber', 'ocrUsed', 'ocrStatus', 'hasArabic',
+              'direction', 'unreadableCount', 'extractionMethod', 'sectionTitle', 'headings', 'charCount', 'updatedAt'
+            ]);
+          allow delete: if isValidId(userId) && isValidId(docId) && isValidId(pageId) && isVerifiedOwner(userId);
+        }
+
+        match /chapters/{chapterId} {
+          allow get: if isValidId(userId) && isValidId(docId) && isValidId(chapterId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(docId) && isValidId(chapterId) && isVerifiedOwner(userId)
+            && isValidDocumentChapter(incoming(), userId, docId)
+            && incoming().keys().hasAll(['uid', 'documentId', 'title', 'level', 'pageNumber', 'orderIndex', 'createdAt'])
+            && incoming().keys().hasOnly(['uid', 'documentId', 'title', 'level', 'pageNumber', 'orderIndex', 'createdAt'])
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/documents/$(docId));
+          allow delete: if isValidId(userId) && isValidId(docId) && isValidId(chapterId) && isVerifiedOwner(userId);
+        }
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(docId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(docId) && isValidId(chunkId) && isVerifiedOwner(userId)
+            && isValidDocumentChunk(incoming(), userId, docId)
+            && incoming().keys().hasAll(['uid', 'documentId', 'documentTitle', 'chunkIndex', 'pageStart', 'pageEnd', 'contentText', 'charCount', 'createdAt'])
+            && incoming().keys().hasOnly(['uid', 'documentId', 'documentTitle', 'chunkIndex', 'pageStart', 'pageEnd', 'chapterTitle', 'contentText', 'hasArabic', 'charCount', 'createdAt'])
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/documents/$(docId));
+          allow delete: if isValidId(userId) && isValidId(docId) && isValidId(chunkId) && isVerifiedOwner(userId);
+        }
+      }
+
+      // Study Materials
+      match /studyMaterials/{materialId} {
+        allow get: if isValidId(userId) && isValidId(materialId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(materialId) && isVerifiedOwner(userId)
+          && isValidStudyMaterial(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'title', 'subject', 'materialType', 'content', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'documentId', 'title', 'subject', 'materialType', 'content', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(materialId) && isVerifiedOwner(userId)
+          && isValidStudyMaterial(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['documentId', 'title', 'subject', 'materialType', 'content', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(materialId) && isVerifiedOwner(userId);
+      }
+
+      // AI Conversations & Chat Messages
+      match /conversations/{conversationId} {
+        allow get: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(conversationId) && isVerifiedOwner(userId)
+          && isValidConversation(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'title', 'messageCount', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'documentId', 'scope', 'documentIds', 'responseMode', 'title', 'messageCount', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(conversationId) && isVerifiedOwner(userId)
+          && isValidConversation(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'documentId', 'scope', 'documentIds', 'responseMode', 'messageCount', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(conversationId) && isVerifiedOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isVerifiedOwner(userId)
+            && isValidChatMessage(incoming(), userId, conversationId)
+            && incoming().keys().hasAll(['uid', 'conversationId', 'role', 'content', 'createdAt'])
+            && incoming().keys().hasOnly(['uid', 'conversationId', 'role', 'content', 'mode', 'smartTool', 'sourcesJson', 'notFoundInSource', 'model', 'createdAt'])
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId));
+          allow delete: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isVerifiedOwner(userId);
+        }
+      }
+
+      // Analysis Results
+      match /analysisResults/{analysisId} {
+        allow get: if isValidId(userId) && isValidId(analysisId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(analysisId) && isVerifiedOwner(userId)
+          && isValidAnalysisResult(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'documentId', 'summary', 'deepAnalysis', 'keyPoints', 'importantTerms', 'conclusion', 'source', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'documentId', 'summary', 'deepAnalysis', 'keyPoints', 'importantTerms', 'conclusion', 'source', 'structuredReportJson', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(analysisId) && isVerifiedOwner(userId)
+          && isValidAnalysisResult(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().documentId == existing().documentId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'deepAnalysis', 'keyPoints', 'importantTerms', 'conclusion', 'source', 'structuredReportJson', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(analysisId) && isVerifiedOwner(userId);
+      }
+
+      // Study Notes (Ringkasan Pelajaran)
+      match /studyNotes/{noteId} {
+        allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId)
+          && isValidStudyNote(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'title', 'subject', 'content', 'keyTakeaways', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'documentId', 'title', 'subject', 'content', 'keyTakeaways', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId)
+          && isValidStudyNote(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['documentId', 'title', 'subject', 'content', 'keyTakeaways', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId);
+      }
+
+      // Flashcards
+      match /flashcards/{cardId} {
+        allow get: if isValidId(userId) && isValidId(cardId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(cardId) && isVerifiedOwner(userId)
+          && isValidFlashcard(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'deck', 'front', 'back', 'mastery', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'deck', 'front', 'back', 'arabicHint', 'mastery', 'lastReviewedAt', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(cardId) && isVerifiedOwner(userId)
+          && isValidFlashcard(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['deck', 'front', 'back', 'arabicHint', 'mastery', 'lastReviewedAt', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(cardId) && isVerifiedOwner(userId);
+      }
+
+      // Quiz Results
+      match /quizResults/{resultId} {
+        allow get: if isValidId(userId) && isValidId(resultId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(resultId) && isVerifiedOwner(userId)
+          && isValidQuizResult(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'mode', 'topic', 'score', 'total', 'durationSeconds', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'mode', 'topic', 'score', 'total', 'durationSeconds', 'createdAt'])
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(resultId) && isVerifiedOwner(userId);
+      }
+
+      // Custom Quiz Questions
+      match /quizQuestions/{questionId} {
+        allow get: if isValidId(userId) && isValidId(questionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(questionId) && isVerifiedOwner(userId)
+          && isValidQuizQuestion(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'mode', 'topic', 'question', 'options', 'correctIndex', 'explanation', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'mode', 'topic', 'question', 'arabicText', 'options', 'correctIndex', 'explanation', 'createdAt'])
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(questionId) && isVerifiedOwner(userId);
+      }
+
+      // Learning Progress
+      match /learningProgress/{progressId} {
+        allow get: if isValidId(userId) && isValidId(progressId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(progressId) && isVerifiedOwner(userId)
+          && isValidLearningProgress(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'moduleType', 'completionPercent', 'minutesSpent', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'documentId', 'moduleType', 'completionPercent', 'minutesSpent', 'updatedAt'])
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(progressId) && isVerifiedOwner(userId)
+          && isValidLearningProgress(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['documentId', 'moduleType', 'completionPercent', 'minutesSpent', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(progressId) && isVerifiedOwner(userId);
+      }
+
+      // Study History (Append-only log; owner can delete)
+      match /studyHistory/{historyId} {
+        allow get: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(historyId) && isVerifiedOwner(userId)
+          && isValidStudyHistory(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'type', 'title', 'description', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'type', 'title', 'description', 'createdAt'])
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(historyId) && isVerifiedOwner(userId);
+      }
+
+      // AI Tutor Sessions
+      match /tutorSessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(sessionId) && isVerifiedOwner(userId)
+          && isValidTutorSession(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'language', 'status', 'notes', 'transcriptCount', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'language', 'status', 'notes', 'transcriptCount', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(sessionId) && isVerifiedOwner(userId)
+          && isValidTutorSession(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['language', 'status', 'notes', 'transcriptCount', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isVerifiedOwner(userId);
+      }
+
+      // Arabic Entries
+      match /arabicEntries/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(entryId) && isVerifiedOwner(userId)
+          && isValidArabicEntry(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'title', 'source', 'withHarakat', 'withoutHarakat', 'sentenceTranslation', 'paragraphTranslation', 'nahwuNotes', 'sharafNotes', 'irabSummary', 'syarahKitab', 'words', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'title', 'source', 'withHarakat', 'withoutHarakat', 'sentenceTranslation', 'paragraphTranslation', 'nahwuNotes', 'sharafNotes', 'irabSummary', 'syarahKitab', 'words', 'createdAt'])
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(entryId) && isVerifiedOwner(userId);
+      }
+
+      // Mind Map Nodes
+      match /mindMapNodes/{nodeId} {
+        allow get: if isValidId(userId) && isValidId(nodeId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(nodeId) && isVerifiedOwner(userId)
+          && isValidMindMapNode(incoming(), userId)
+          && incoming().keys().hasAll(['uid', 'title', 'description', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'parentId', 'title', 'description', 'category', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(nodeId) && isVerifiedOwner(userId)
+          && isValidMindMapNode(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['parentId', 'title', 'description', 'category', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(nodeId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}

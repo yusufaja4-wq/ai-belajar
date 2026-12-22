@@ -1,0 +1,441 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Core non-PII account record tied to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["student", "scholar"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "PII-isolated private profile record under users/{userId}/private/profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "academicRole": { "type": "string", "maxLength": 120 },
+        "bio": { "type": "string", "maxLength": 600 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "academicRole", "bio", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User interface and notification preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "language": { "type": "string", "enum": ["id", "en", "ar"] },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "dailyGoalMinutes": { "type": "number" },
+        "notifyStudyReminder": { "type": "boolean" },
+        "notifyWeeklySummary": { "type": "boolean" },
+        "notifySoundEffects": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "language", "theme", "dailyGoalMinutes", "notifyStudyReminder", "notifyWeeklySummary", "notifySoundEffects", "updatedAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Library folder grouping study documents.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "createdAt", "updatedAt"]
+    },
+    "Document": {
+      "title": "Document",
+      "description": "Uploaded or registered academic book/document metadata with processing & OCR status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "fileType": { "type": "string", "enum": ["PDF", "DOCX", "PPTX", "TXT", "JPG", "PNG"] },
+        "fileSizeBytes": { "type": "number" },
+        "category": { "type": "string", "enum": ["Kitab Klasik", "Tafsir & Hadits", "Fiqih & Ushul", "Bahasa Arab", "Sains & Teknologi", "Umum"] },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "progress": { "type": "number" },
+        "analysisStatus": { "type": "string", "enum": ["belum_dianalisis", "catatan_pribadi"] },
+        "previewText": { "type": "string", "maxLength": 12000 },
+        "processingStatus": { "type": "string", "enum": ["waiting", "uploading", "processing", "extracting", "ocr_processing", "completed", "failed"] },
+        "ocrStatus": { "type": "string", "enum": ["not_needed", "pending", "processing", "completed", "partial", "failed"] },
+        "totalPages": { "type": "number" },
+        "processedPages": { "type": "number" },
+        "progressPercent": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "errorMessage": { "type": "string", "maxLength": 1000 },
+        "detectedLanguages": { "type": "array" },
+        "hasArabic": { "type": "boolean" },
+        "storageKey": { "type": "string", "maxLength": 200 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sha256": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastOpenedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "fileName", "fileType", "fileSizeBytes", "category", "progress", "analysisStatus", "createdAt", "updatedAt"]
+    },
+    "DocumentPage": {
+      "title": "DocumentPage",
+      "description": "Extracted or OCR-processed page content belonging to a Document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pageNumber": { "type": "number" },
+        "contentText": { "type": "string", "maxLength": 30000 },
+        "ocrUsed": { "type": "boolean" },
+        "ocrStatus": { "type": "string", "enum": ["not_needed", "pending", "processing", "completed", "partial", "failed"] },
+        "hasArabic": { "type": "boolean" },
+        "direction": { "type": "string", "enum": ["ltr", "rtl"] },
+        "unreadableCount": { "type": "number" },
+        "extractionMethod": { "type": "string", "enum": ["pdf_text", "ocr_gemini", "docx", "pptx", "txt", "manual"] },
+        "sectionTitle": { "type": "string", "maxLength": 240 },
+        "headings": { "type": "array" },
+        "charCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "documentId", "pageNumber", "contentText", "createdAt", "updatedAt"]
+    },
+    "DocumentChapter": {
+      "title": "DocumentChapter",
+      "description": "Extracted Table of Contents entry (chapter/subchapter) linked to a Document page.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "level": { "type": "number" },
+        "pageNumber": { "type": "number" },
+        "orderIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "documentId", "title", "level", "pageNumber", "orderIndex", "createdAt"]
+    },
+    "DocumentChunk": {
+      "title": "DocumentChunk",
+      "description": "AI-ready text chunk with document & page citations for Analyzer, Summary, Chat, Tutor, and Arabic Assistant.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "chunkIndex": { "type": "number" },
+        "pageStart": { "type": "number" },
+        "pageEnd": { "type": "number" },
+        "chapterTitle": { "type": "string", "maxLength": 240 },
+        "contentText": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "hasArabic": { "type": "boolean" },
+        "charCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "documentId", "documentTitle", "chunkIndex", "pageStart", "pageEnd", "contentText", "charCount", "createdAt"]
+    },
+    "StudyMaterial": {
+      "title": "StudyMaterial",
+      "description": "Curated academic study material linked to a document or topic.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subject": { "type": "string", "maxLength": 100 },
+        "materialType": { "type": "string", "enum": ["modul", "ringkasan", "catatan_arab", "latihan"] },
+        "content": { "type": "string", "maxLength": 15000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "subject", "materialType", "content", "createdAt", "updatedAt"]
+    },
+    "AIConversation": {
+      "title": "AIConversation",
+      "description": "AI Study Chat thread belonging to a user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "messageCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single message inside an AI conversation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "system_notice"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "conversationId", "role", "content", "createdAt"]
+    },
+    "AnalysisResult": {
+      "title": "AnalysisResult",
+      "description": "Structured material analysis record linked to a document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 10000 },
+        "deepAnalysis": { "type": "string", "maxLength": 15000 },
+        "keyPoints": { "type": "array" },
+        "importantTerms": { "type": "array" },
+        "conclusion": { "type": "string", "maxLength": 6000 },
+        "source": { "type": "string", "enum": ["manual", "ai_pending"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "documentId", "summary", "deepAnalysis", "keyPoints", "importantTerms", "conclusion", "source", "createdAt", "updatedAt"]
+    },
+    "StudyNote": {
+      "title": "StudyNote",
+      "description": "Structured lesson summary note (Ringkasan Pelajaran).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "content": { "type": "string", "maxLength": 15000 },
+        "keyTakeaways": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "subject", "content", "keyTakeaways", "createdAt", "updatedAt"]
+    },
+    "Flashcard": {
+      "title": "Flashcard",
+      "description": "Interactive flashcard owned by a user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deck": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "front": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "back": { "type": "string", "minLength": 1, "maxLength": 2500 },
+        "arabicHint": { "type": "string", "maxLength": 500 },
+        "mastery": { "type": "string", "enum": ["baru", "ulangi", "lumayan", "hafal"] },
+        "lastReviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "deck", "front", "back", "mastery", "createdAt", "updatedAt"]
+    },
+    "QuizResult": {
+      "title": "QuizResult",
+      "description": "Completed quiz or exam score attempt.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["quiz", "exam"] },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "score": { "type": "number" },
+        "total": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "mode", "topic", "score", "total", "durationSeconds", "createdAt"]
+    },
+    "QuizQuestion": {
+      "title": "QuizQuestion",
+      "description": "User-created custom quiz or exam question.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["quiz", "exam"] },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "arabicText": { "type": "string", "maxLength": 600 },
+        "options": { "type": "array" },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "mode", "topic", "question", "options", "correctIndex", "explanation", "createdAt"]
+    },
+    "LearningProgress": {
+      "title": "LearningProgress",
+      "description": "Per-document or per-module learning progress tracking record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "moduleType": { "type": "string", "enum": ["dokumen", "arab", "flashcard", "quiz", "mindmap"] },
+        "completionPercent": { "type": "number" },
+        "minutesSpent": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "moduleType", "completionPercent", "minutesSpent", "updatedAt"]
+    },
+    "StudyHistory": {
+      "title": "StudyHistory",
+      "description": "Immutable chronological log of user study activities.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["upload", "baca", "catatan", "chat", "arab", "mindmap", "flashcard", "quiz", "perpustakaan", "pengaturan", "auth"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "type", "title", "description", "createdAt"]
+    },
+    "AITutorSession": {
+      "title": "AITutorSession",
+      "description": "Live AI Tutor session metadata and transcript log.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "language": { "type": "string", "enum": ["id", "en", "ar"] },
+        "status": { "type": "string", "enum": ["ready", "preview", "ended"] },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "transcriptCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "language", "status", "notes", "transcriptCount", "createdAt", "updatedAt"]
+    },
+    "ArabicEntry": {
+      "title": "ArabicEntry",
+      "description": "Saved classical Arabic excerpt and grammatical study notes.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "source": { "type": "string", "maxLength": 160 },
+        "withHarakat": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "withoutHarakat": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "sentenceTranslation": { "type": "string", "maxLength": 4000 },
+        "paragraphTranslation": { "type": "string", "maxLength": 6000 },
+        "nahwuNotes": { "type": "string", "maxLength": 4000 },
+        "sharafNotes": { "type": "string", "maxLength": 4000 },
+        "irabSummary": { "type": "string", "maxLength": 4000 },
+        "syarahKitab": { "type": "string", "maxLength": 6000 },
+        "words": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "source", "withHarakat", "withoutHarakat", "sentenceTranslation", "paragraphTranslation", "nahwuNotes", "sharafNotes", "irabSummary", "syarahKitab", "words", "createdAt"]
+    },
+    "MindMapNode": {
+      "title": "MindMapNode",
+      "description": "Concept node in the user's interactive Mind Map.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "description", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Core non-PII user account record."
+    },
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "PII-isolated private user profile."
+    },
+    "/users/{userId}/settings/preferences": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-user interface and notification settings."
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "Per-user library folders."
+    },
+    "/users/{userId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/Document" },
+      "description": "Per-user uploaded/saved documents."
+    },
+    "/users/{userId}/documents/{docId}/pages/{pageId}": {
+      "schema": { "$ref": "#/entities/DocumentPage" },
+      "description": "Document pages scoped to a parent document."
+    },
+    "/users/{userId}/documents/{docId}/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/DocumentChapter" },
+      "description": "Extracted TOC chapters/subchapters scoped to a parent document."
+    },
+    "/users/{userId}/documents/{docId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DocumentChunk" },
+      "description": "AI-ready page-referenced text chunks scoped to a parent document."
+    },
+    "/users/{userId}/studyMaterials/{materialId}": {
+      "schema": { "$ref": "#/entities/StudyMaterial" },
+      "description": "Curated study materials owned by the user."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/AIConversation" },
+      "description": "AI Study Chat conversations owned by the user."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside an AI Study Chat conversation."
+    },
+    "/users/{userId}/analysisResults/{analysisId}": {
+      "schema": { "$ref": "#/entities/AnalysisResult" },
+      "description": "Structured analysis results linked to documents."
+    },
+    "/users/{userId}/studyNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/StudyNote" },
+      "description": "Lesson summary notes owned by the user."
+    },
+    "/users/{userId}/flashcards/{cardId}": {
+      "schema": { "$ref": "#/entities/Flashcard" },
+      "description": "Flashcards owned by the user."
+    },
+    "/users/{userId}/quizResults/{resultId}": {
+      "schema": { "$ref": "#/entities/QuizResult" },
+      "description": "Completed quiz and exam results."
+    },
+    "/users/{userId}/quizQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/QuizQuestion" },
+      "description": "Custom quiz and exam questions owned by the user."
+    },
+    "/users/{userId}/learningProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/LearningProgress" },
+      "description": "Learning progress metrics per module/document."
+    },
+    "/users/{userId}/studyHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/StudyHistory" },
+      "description": "Chronological activity log entries."
+    },
+    "/users/{userId}/tutorSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AITutorSession" },
+      "description": "Live AI Tutor sessions metadata."
+    },
+    "/users/{userId}/arabicEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/ArabicEntry" },
+      "description": "Saved Arabic academic excerpts and analyses."
+    },
+    "/users/{userId}/mindMapNodes/{nodeId}": {
+      "schema": { "$ref": "#/entities/MindMapNode" },
+      "description": "Interactive Mind Map concept nodes."
+    }
+  }
+}
