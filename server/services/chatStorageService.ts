@@ -9,8 +9,10 @@ import type {
   ChatThreadSummary,
 } from './chatTypes.ts';
 
+import { UPLOAD_ROOT } from './documentStorageService.ts';
+
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
-const BASE_DATA_DIR = path.resolve(process.cwd(), '.data', 'uploads');
+const BASE_DATA_DIR = UPLOAD_ROOT;
 
 function getChatThreadsDir(uid: string): string {
   if (!VALID_ID_RE.test(uid)) {

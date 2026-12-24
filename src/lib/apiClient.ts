@@ -1,4 +1,15 @@
 import { auth } from './firebase';
+import {
+  deleteLocalDocument,
+  getLocalDocumentJob,
+  getLocalDocumentStructure,
+  getLocalOriginalFileBlobUrl,
+  isServerlessDocumentMode,
+  listLocalDocuments,
+  patchLocalDocument,
+  retryLocalDocument,
+  uploadDocumentsLocally,
+} from './localDocStore';
 import type {
   AnalysisInteractionItem,
   ArabicAnalysisRecord,
@@ -229,6 +240,13 @@ export async function uploadDocumentsWithProgress(
 }> {
   const user = auth.currentUser;
   if (!user) throw new Error('Silakan login terlebih dahulu.');
+
+  // On Vercel / serverless mode, process and store files directly in browser IndexedDB
+  // to avoid 4.5 MB body limits, read-only filesystem errors, and ephemeral /tmp 404s.
+  if (isServerlessDocumentMode()) {
+    return uploadDocumentsLocally(user.uid, files, options);
+  }
+
   const token = await user.getIdToken();
 
   const formData = new FormData();
@@ -240,53 +258,114 @@ export async function uploadDocumentsWithProgress(
   formData.append('titles', JSON.stringify(options.titles));
   if (options.forceOcr) formData.append('forceOcr', 'true');
 
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/documents/upload', true);
-    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+  try {
+    return await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/documents/upload', true);
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && options.onProgress) {
-        options.onProgress(Math.round((ev.loaded / ev.total) * 100));
-      }
-    };
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && options.onProgress) {
+          options.onProgress(Math.round((ev.loaded / ev.total) * 100));
+        }
+      };
 
-    xhr.onload = () => {
-      let data: Record<string, unknown> = {};
-      try {
-        data = JSON.parse(xhr.responseText || '{}');
-      } catch {
-        data = {};
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(
-          data as {
-            documents: ServerDocumentJob[];
-            rejected: Array<{ fileName: string; reason: string }>;
-            ocrAvailable: boolean;
-          }
-        );
-      } else {
-        reject(new Error(typeof data.error === 'string' ? data.error : `Upload gagal (${xhr.status})`));
-      }
-    };
+      xhr.onload = () => {
+        let data: Record<string, unknown> = {};
+        try {
+          data = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          data = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(
+            data as {
+              documents: ServerDocumentJob[];
+              rejected: Array<{ fileName: string; reason: string }>;
+              ocrAvailable: boolean;
+            }
+          );
+        } else {
+          const err = new Error(
+            typeof data.error === 'string' ? data.error : `Upload gagal (${xhr.status})`
+          ) as Error & { status?: number };
+          err.status = xhr.status;
+          reject(err);
+        }
+      };
 
-    xhr.onerror = () => reject(new Error('Koneksi jaringan terputus saat mengunggah dokumen.'));
-    xhr.send(formData);
-  });
+      xhr.onerror = () => reject(new Error('Koneksi jaringan terputus saat mengunggah dokumen.'));
+      xhr.send(formData);
+    });
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status;
+    // Graceful fallback if deployed on a custom domain backed by serverless functions
+    if (status === 404 || status === 413 || status === 502 || status === 503 || status === 504) {
+      return uploadDocumentsLocally(user.uid, files, options);
+    }
+    throw err;
+  }
 }
 
-export function fetchServerDocuments() {
-  return apiRequest<{ documents: ServerDocumentJob[]; ocrAvailable: boolean }>('/api/documents');
+export async function fetchServerDocuments(): Promise<{
+  documents: ServerDocumentJob[];
+  ocrAvailable: boolean;
+}> {
+  const user = auth.currentUser;
+  const localDocs = user ? await listLocalDocuments(user.uid) : [];
+
+  if (isServerlessDocumentMode()) {
+    return { documents: localDocs, ocrAvailable: false };
+  }
+
+  try {
+    const srv = await apiRequest<{ documents: ServerDocumentJob[]; ocrAvailable: boolean }>(
+      '/api/documents'
+    );
+    if (localDocs.length === 0) return srv;
+    const merged = new Map<string, ServerDocumentJob>();
+    for (const d of srv.documents) merged.set(d.docId, d);
+    for (const d of localDocs) merged.set(d.docId, d);
+    return {
+      documents: Array.from(merged.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      ),
+      ocrAvailable: srv.ocrAvailable,
+    };
+  } catch {
+    return { documents: localDocs, ocrAvailable: false };
+  }
 }
 
-export function fetchDocumentStatus(docId: string) {
+export async function fetchDocumentStatus(docId: string): Promise<{
+  document: ServerDocumentJob;
+  ocrAvailable: boolean;
+}> {
+  const user = auth.currentUser;
+  if (user) {
+    const localJob = await getLocalDocumentJob(user.uid, docId);
+    if (localJob) return { document: localJob, ocrAvailable: false };
+  }
   return apiRequest<{ document: ServerDocumentJob; ocrAvailable: boolean }>(
     `/api/documents/${encodeURIComponent(docId)}/status`
   );
 }
 
-export function fetchDocumentPages(docId: string, from = 1, to = 50) {
+export async function fetchDocumentPages(docId: string, from = 1, to = 50) {
+  const user = auth.currentUser;
+  if (user) {
+    const local = await getLocalDocumentStructure(user.uid, docId);
+    if (local) {
+      const localJob = await getLocalDocumentJob(user.uid, docId);
+      const filtered = local.pages.filter((p) => p.pageNumber >= from && p.pageNumber <= to);
+      return {
+        docId,
+        totalPages: localJob?.totalPages || local.pages.length,
+        extractedPages: local.pages.length,
+        pages: filtered,
+      };
+    }
+  }
   return apiRequest<{
     docId: string;
     totalPages: number;
@@ -308,7 +387,55 @@ export function fetchDocumentPages(docId: string, from = 1, to = 50) {
   }>(`/api/documents/${encodeURIComponent(docId)}/pages?from=${from}&to=${to}`);
 }
 
-export function searchDocumentText(docId: string, q: string) {
+export async function searchDocumentText(docId: string, q: string) {
+  const user = auth.currentUser;
+  if (user) {
+    const local = await getLocalDocumentStructure(user.uid, docId);
+    if (local) {
+      const cleanQ = q.trim().toLowerCase();
+      const matches: Array<{
+        pageNumber: number;
+        sectionTitle: string | null;
+        direction: 'ltr' | 'rtl';
+        snippet: string;
+        matchCount: number;
+      }> = [];
+      let totalMatches = 0;
+      if (cleanQ) {
+        for (const page of local.pages) {
+          const hay = page.contentText.toLowerCase();
+          let idx = hay.indexOf(cleanQ);
+          if (idx === -1) continue;
+          let count = 0;
+          const firstIdx = idx;
+          while (idx !== -1) {
+            count++;
+            idx = hay.indexOf(cleanQ, idx + cleanQ.length);
+          }
+          totalMatches += count;
+          const start = Math.max(0, firstIdx - 60);
+          const end = Math.min(page.contentText.length, firstIdx + cleanQ.length + 120);
+          matches.push({
+            pageNumber: page.pageNumber,
+            sectionTitle: page.sectionTitle ?? null,
+            direction: page.direction,
+            snippet:
+              (start > 0 ? '…' : '') +
+              page.contentText.slice(start, end).replace(/\s+/g, ' ') +
+              (end < page.contentText.length ? '…' : ''),
+            matchCount: count,
+          });
+        }
+      }
+      return {
+        docId,
+        query: q,
+        totalMatches,
+        totalPages: local.pages.length,
+        matches,
+      };
+    }
+  }
   return apiRequest<{
     docId: string;
     query: string;
@@ -324,7 +451,14 @@ export function searchDocumentText(docId: string, q: string) {
   }>(`/api/documents/${encodeURIComponent(docId)}/pages?q=${encodeURIComponent(q)}`);
 }
 
-export function fetchDocumentChapters(docId: string) {
+export async function fetchDocumentChapters(docId: string) {
+  const user = auth.currentUser;
+  if (user) {
+    const local = await getLocalDocumentStructure(user.uid, docId);
+    if (local) {
+      return { docId, chapters: local.chapters };
+    }
+  }
   return apiRequest<{
     docId: string;
     chapters: Array<{
@@ -337,7 +471,22 @@ export function fetchDocumentChapters(docId: string) {
   }>(`/api/documents/${encodeURIComponent(docId)}/chapters`);
 }
 
-export function fetchDocumentChunks(docId: string, from = 0, limit = 40, q = '') {
+export async function fetchDocumentChunks(docId: string, from = 0, limit = 40, q = '') {
+  const user = auth.currentUser;
+  if (user) {
+    const local = await getLocalDocumentStructure(user.uid, docId);
+    if (local) {
+      const cleanQ = q.trim().toLowerCase();
+      const filtered = cleanQ
+        ? local.chunks.filter((c) => c.contentText.toLowerCase().includes(cleanQ))
+        : local.chunks;
+      return {
+        docId,
+        totalChunks: filtered.length,
+        chunks: filtered.slice(from, from + limit),
+      };
+    }
+  }
   const qs = q
     ? `?from=${from}&limit=${limit}&q=${encodeURIComponent(q)}`
     : `?from=${from}&limit=${limit}`;
@@ -359,33 +508,68 @@ export function fetchDocumentChunks(docId: string, from = 0, limit = 40, q = '')
   }>(`/api/documents/${encodeURIComponent(docId)}/chunks${qs}`);
 }
 
-export function patchServerDocument(
+export async function patchServerDocument(
   docId: string,
   patch: { title?: string; category?: string; folderId?: string | null }
 ) {
+  const user = auth.currentUser;
+  if (user) {
+    const updated = await patchLocalDocument(user.uid, docId, patch);
+    if (updated) return { document: updated };
+  }
+  if (isServerlessDocumentMode()) {
+    throw new Error('Dokumen lokal tidak ditemukan di browser ini.');
+  }
   return apiRequest<{ document: ServerDocumentJob }>(
     `/api/documents/${encodeURIComponent(docId)}`,
     { method: 'PATCH', body: patch }
   );
 }
 
-export function retryServerDocument(docId: string, forceOcr = false) {
+export async function retryServerDocument(docId: string, forceOcr = false) {
+  const user = auth.currentUser;
+  if (user) {
+    const retried = await retryLocalDocument(user.uid, docId);
+    if (retried) return { document: retried, resumed: true };
+  }
+  if (isServerlessDocumentMode()) {
+    throw new Error('Berkas asli dokumen tidak tersedia di browser ini untuk diproses ulang.');
+  }
   return apiRequest<{ document: ServerDocumentJob; resumed: boolean }>(
     `/api/documents/${encodeURIComponent(docId)}/retry`,
     { method: 'POST', body: { forceOcr } }
   );
 }
 
-export function deleteServerDocument(docId: string) {
-  return apiRequest<{ deleted: boolean }>(
-    `/api/documents/${encodeURIComponent(docId)}`,
-    { method: 'DELETE' }
-  );
+export async function deleteServerDocument(docId: string) {
+  const user = auth.currentUser;
+  const deletedLocal = user ? await deleteLocalDocument(user.uid, docId) : false;
+  if (isServerlessDocumentMode()) {
+    return { deleted: deletedLocal };
+  }
+  try {
+    return await apiRequest<{ deleted: boolean }>(
+      `/api/documents/${encodeURIComponent(docId)}`,
+      { method: 'DELETE' }
+    );
+  } catch (err) {
+    if (deletedLocal) return { deleted: true };
+    throw err;
+  }
 }
 
 export async function fetchOriginalFileBlobUrl(docId: string): Promise<string> {
   const user = auth.currentUser;
   if (!user) throw new Error('Silakan login terlebih dahulu.');
+  const localUrl = await getLocalOriginalFileBlobUrl(user.uid, docId);
+  if (localUrl) return localUrl;
+
+  if (isServerlessDocumentMode()) {
+    throw new Error(
+      'Berkas asli tidak tersimpan di browser ini (mungkin diunggah dari perangkat lain). Teks yang telah disinkronkan tetap dapat dibaca di tab "Teks Hasil Ekstraksi".'
+    );
+  }
+
   const token = await user.getIdToken();
   const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/file`, {
     headers: { Authorization: `Bearer ${token}` },

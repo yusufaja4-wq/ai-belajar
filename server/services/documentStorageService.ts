@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type {
   ChapterItem,
@@ -11,7 +12,10 @@ import type {
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
-export const UPLOAD_ROOT = path.resolve(process.cwd(), '.data', 'uploads');
+export const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+export const UPLOAD_ROOT = IS_SERVERLESS
+  ? path.resolve(os.tmpdir(), 'ai-study-master', 'uploads')
+  : path.resolve(process.cwd(), '.data', 'uploads');
 
 function assertValidId(value: string, label: string): string {
   if (!value || !ID_PATTERN.test(value)) {
@@ -288,7 +292,9 @@ export function deleteDocumentStorage(uid: string, docId: string): boolean {
 }
 
 export function createTempWorkDir(prefix: string): string {
-  const base = path.resolve(process.cwd(), '.data', 'tmp');
+  const base = IS_SERVERLESS
+    ? path.resolve(os.tmpdir(), 'ai-study-master', 'tmp')
+    : path.resolve(process.cwd(), '.data', 'tmp');
   ensureDir(base);
   const dir = path.resolve(base, `${prefix}-${crypto.randomBytes(8).toString('hex')}`);
   if (!dir.startsWith(base + path.sep)) {

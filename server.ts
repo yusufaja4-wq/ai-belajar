@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { ENV } from './server/config/env.ts';
+import { createApiApp } from './server/app.ts';
 import { securityHeaders } from './server/middleware/security.ts';
 import { apiNotFoundHandler, errorHandler } from './server/middleware/errorHandler.ts';
 import { apiRouter } from './server/routes/apiRoutes.ts';
@@ -13,16 +14,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
-  const app = express();
+  // Reuse the shared API app in production; in dev, mount Vite before global errorHandler
+  const app = ENV.IS_PROD ? createApiApp() : express();
 
-  app.set('trust proxy', 1);
-  app.disable('x-powered-by');
-  app.use(securityHeaders);
-  app.use(express.json({ limit: '1mb' }));
-
-  // Mount API routes
-  app.use('/api', apiRouter);
-  app.use('/api/*', apiNotFoundHandler);
+  if (!ENV.IS_PROD) {
+    app.set('trust proxy', 1);
+    app.disable('x-powered-by');
+    app.use(securityHeaders);
+    app.use(express.json({ limit: '1mb' }));
+    app.use('/api', apiRouter);
+    app.use('/api/*', apiNotFoundHandler);
+  }
 
   const server = http.createServer(app);
 
@@ -41,6 +43,7 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
+    app.use(errorHandler);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -53,9 +56,6 @@ async function startServer() {
       }
     });
   }
-
-  // Global sanitized error handler
-  app.use(errorHandler);
 
   attachLiveTutorWebSocket(server);
 

@@ -16,6 +16,7 @@ import {
   verifyBackendSession,
   type ServerDocumentJob,
 } from '../lib/apiClient';
+import { getLocalDocumentStructure } from '../lib/localDocStore';
 import {
   appendChatMessages,
   clearAllHistory,
@@ -119,11 +120,12 @@ export function useFirebaseAppState() {
       });
       await ensureUserAccountDocs(activeUser);
       const loaded = await loadAllUserData(activeUser.uid);
-      // Merge any live server processing status into hydrated documents
+      // Merge live server / local IndexedDB status & any local-only documents into hydrated documents
       let mergedDocs = loaded.documents;
       try {
         const srv = await fetchServerDocuments();
         const srvMap = new Map(srv.documents.map((j) => [j.docId, j]));
+        const firestoreIds = new Set(loaded.documents.map((d) => d.id));
         mergedDocs = loaded.documents.map((d) => {
           const j = srvMap.get(d.id);
           if (!j) return d;
@@ -143,6 +145,38 @@ export function useFirebaseAppState() {
             previewText: d.previewText || j.previewText || undefined,
           };
         });
+        for (const j of srv.documents) {
+          if (!firestoreIds.has(j.docId) && j.storageKey.startsWith('local:')) {
+            mergedDocs.unshift({
+              id: j.docId,
+              title: j.title,
+              fileName: j.fileName,
+              fileType: j.fileType,
+              fileSizeBytes: j.fileSizeBytes,
+              category: j.category as StudyDocument['category'],
+              folderId: j.folderId,
+              uploadedAt: j.createdAt,
+              progress: 0,
+              analysisStatus: 'belum_dianalisis',
+              processingStatus: j.processingStatus,
+              ocrStatus: j.ocrStatus,
+              totalPages: j.totalPages,
+              processedPages: j.processedPages,
+              progressPercent: j.progressPercent,
+              totalChunks: j.totalChunks,
+              chapterCount: j.chapterCount,
+              ocrPagesCount: j.ocrPagesCount,
+              errorMessage: j.errorMessage,
+              detectedLanguages: j.detectedLanguages,
+              hasArabic: j.hasArabic,
+              previewText: j.previewText || undefined,
+              storageKey: j.storageKey,
+              mimeType: j.mimeType,
+              sha256: j.sha256,
+              isSample: false,
+            });
+          }
+        }
       } catch {
         // Keep Firestore metadata when server job directory is empty
       }
@@ -334,17 +368,28 @@ export function useFirebaseAppState() {
         errorMessage: job.errorMessage,
         detectedLanguages: job.detectedLanguages,
         hasArabic: job.hasArabic,
+        previewText: job.previewText || undefined,
         storageKey: job.storageKey,
         mimeType: job.mimeType,
         sha256: job.sha256,
         isSample: false,
       };
-      await saveDocumentDoc(user.uid, docItem);
       setState((prev) => ({ ...prev, documents: [docItem, ...prev.documents] }));
+      await saveDocumentDoc(user.uid, docItem).catch(() => {});
+
+      if (job.storageKey.startsWith('local:') && job.processingStatus === 'completed') {
+        const localStruct = await getLocalDocumentStructure(user.uid, job.docId);
+        if (localStruct && localStruct.pages.length > 0) {
+          await syncExtractedStructureToFirestore(user.uid, job.docId, localStruct).catch(() => {});
+        }
+      }
+
       await pushActivity(
         'upload',
         `Mengunggah ${docItem.title}`,
-        `${docItem.fileName} (${docItem.fileType}) — diproses mesin pembaca.`
+        job.storageKey.startsWith('local:')
+          ? `${docItem.fileName} (${docItem.fileType}) — tersimpan di browser & siap dibaca.`
+          : `${docItem.fileName} (${docItem.fileType}) — diproses mesin pembaca.`
       );
     },
     [user, pushActivity]
@@ -362,15 +407,31 @@ export function useFirebaseAppState() {
                 ...d,
                 processingStatus: job.processingStatus,
                 ocrStatus: job.ocrStatus,
-                errorMessage: null,
+                totalPages: job.totalPages,
+                processedPages: job.processedPages,
+                progressPercent: job.progressPercent,
+                totalChunks: job.totalChunks,
+                chapterCount: job.chapterCount,
+                errorMessage: job.errorMessage,
               }
             : d
         ),
       }));
       await patchDocumentDoc(user.uid, docId, {
-        processingStatus: 'waiting',
-        errorMessage: null,
-      });
+        processingStatus: job.processingStatus,
+        ocrStatus: job.ocrStatus,
+        totalPages: job.totalPages,
+        processedPages: job.processedPages,
+        progressPercent: job.progressPercent,
+        totalChunks: job.totalChunks,
+        errorMessage: job.errorMessage,
+      }).catch(() => {});
+      if (job.storageKey.startsWith('local:') && job.processingStatus === 'completed') {
+        const localStruct = await getLocalDocumentStructure(user.uid, docId);
+        if (localStruct && localStruct.pages.length > 0) {
+          await syncExtractedStructureToFirestore(user.uid, docId, localStruct).catch(() => {});
+        }
+      }
     },
     [user]
   );

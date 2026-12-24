@@ -5,6 +5,8 @@ interface Bucket {
   resetAt: number;
 }
 
+// Note: In-memory buckets work safely in serverless without blocking exit, but reset per cold start.
+// For strict global limits across multiple Vercel instances, back this with Upstash Redis / Vercel KV.
 export function createRateLimiter(windowMs: number, maxRequests: number) {
   const store = new Map<string, Bucket>();
 

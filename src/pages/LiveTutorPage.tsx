@@ -86,7 +86,32 @@ function formatTimer(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function buildWsUrl(): string {
+function buildWsUrl(): string | null {
+  const configured = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+        return configured.replace(/\/$/, '').endsWith('/ws/live-tutor')
+          ? configured.replace(/\/$/, '')
+          : `${configured.replace(/\/$/, '')}/ws/live-tutor`;
+      }
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+        const base = `${wsProto}//${parsed.host}${parsed.pathname}`.replace(/\/$/, '');
+        return base.endsWith('/ws/live-tutor') ? base : `${base}/ws/live-tutor`;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  // Vercel Serverless Functions do not support persistent WebSocket servers.
+  if (window.location.hostname.endsWith('.vercel.app')) {
+    return null;
+  }
+
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/ws/live-tutor`;
 }
@@ -287,8 +312,19 @@ export function LiveTutorPage({
         return;
       }
 
+      const wsUrl = buildWsUrl();
+      if (!wsUrl) {
+        const msg =
+          'Live AI Tutor memerlukan server WebSocket persisten. Atur variabel VITE_WS_URL di dashboard Vercel agar mengarah ke backend server.ts Anda.';
+        activeRef.current = false;
+        setErrorMsg(msg);
+        setUiState('error');
+        onNotify('error', msg);
+        return;
+      }
+
       const token = await user.getIdToken();
-      const ws = new WebSocket(buildWsUrl());
+      const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       const parsedPage = Number.parseInt(focusPageInput.trim(), 10);
@@ -505,6 +541,15 @@ export function LiveTutorPage({
   );
 
   const handleStartSession = async () => {
+    if (!buildWsUrl()) {
+      const msg =
+        'Live AI Tutor memerlukan server WebSocket persisten. Atur variabel VITE_WS_URL di dashboard Vercel agar mengarah ke backend server.ts Anda.';
+      setErrorMsg(msg);
+      setUiState('error');
+      onNotify('error', msg);
+      return;
+    }
+
     setErrorMsg(null);
     setStateNote('Meminta izin mikrofon…');
     setUiState('connecting');
