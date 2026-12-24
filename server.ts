@@ -24,10 +24,20 @@ async function startServer() {
   app.use('/api', apiRouter);
   app.use('/api/*', apiNotFoundHandler);
 
+  const server = http.createServer(app);
+
   if (!ENV.IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: ['.run.app', 'localhost', '127.0.0.1'],
+        hmr: false,
+        ws: {
+          server,
+          path: '/__vite_hmr',
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -47,7 +57,6 @@ async function startServer() {
   // Global sanitized error handler
   app.use(errorHandler);
 
-  const server = http.createServer(app);
   attachLiveTutorWebSocket(server);
 
   server.listen(ENV.PORT, '0.0.0.0', () => {

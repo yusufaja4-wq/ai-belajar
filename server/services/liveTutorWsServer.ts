@@ -97,11 +97,33 @@ function friendlyLiveError(err: unknown): string {
 
 export function attachLiveTutorWebSocket(httpServer: HttpServer): WebSocketServer {
   const wss = new WebSocketServer({
-    server: httpServer,
-    path: '/ws/live-tutor',
+    noServer: true,
     maxPayload: 2 * 1024 * 1024, // 2 MB max per audio chunk frame
-    verifyClient: ({ origin, req }: { origin?: string; req: IncomingMessage }) =>
-      isAllowedOrigin(origin, req),
+  });
+
+  // Route only /ws/live-tutor upgrades here so other upgrade handlers
+  // (e.g., Vite's /__vite_hmr dev socket) never receive a 400 written to their socket.
+  httpServer.on('upgrade', (req: IncomingMessage, socket, head) => {
+    let pathname = '';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== '/ws/live-tutor') {
+      return;
+    }
+
+    const origin = req.headers.origin;
+    if (!isAllowedOrigin(origin, req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\nUnauthorized origin');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
   });
 
   wss.on('connection', (clientWs: WebSocket) => {
