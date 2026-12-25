@@ -34,6 +34,8 @@ import {
   requestPageRangeSummary,
   startDocumentAiAnalysis,
 } from '../lib/apiClient';
+import { auth } from '../lib/firebase';
+import { loadAiAnalysisSnapshot } from '../lib/firestoreService';
 import {
   exportAnalysisToDocx,
   formatAnalysisAsText,
@@ -115,13 +117,18 @@ export function AnalysisPage({
         fetchDocumentAiAnalysis(docId).catch(() => null),
         fetchDocumentChapters(docId).catch(() => ({ chapters: [] as DocumentChapterItem[] })),
       ]);
-      if (anaRes) {
+      if (anaRes && anaRes.analysis) {
         setAiAnalysis(anaRes.analysis);
         setInteractions(anaRes.interactions);
         setAiAvailable(anaRes.aiAvailable);
       } else {
-        setAiAnalysis(null);
-        setInteractions([]);
+        setAiAvailable(anaRes?.aiAvailable ?? true);
+        setInteractions(anaRes?.interactions ?? []);
+        const user = auth.currentUser;
+        const saved = user
+          ? ((await loadAiAnalysisSnapshot(user.uid, docId)) as unknown as FullAiAnalysis | null)
+          : null;
+        setAiAnalysis(saved);
       }
       setChapters(chRes.chapters || []);
     } finally {
@@ -188,14 +195,29 @@ export function AnalysisPage({
     }
     setBusyAction('start');
     try {
-      const res = await startDocumentAiAnalysis(activeDoc.id, forceRestart);
+      const meta = {
+        title: activeDoc.title,
+        fileName: activeDoc.fileName,
+        fileType: activeDoc.fileType,
+        category: activeDoc.category,
+        totalPages: activeDoc.totalPages,
+        hasArabic: activeDoc.hasArabic,
+        detectedLanguages: activeDoc.detectedLanguages,
+        previewText: activeDoc.previewText,
+      };
+      const res = await startDocumentAiAnalysis(activeDoc.id, forceRestart, meta);
       setAiAnalysis(res.analysis);
-      onNotify(
-        'success',
-        forceRestart
-          ? 'Analisis ulang seluruh dokumen dimulai.'
-          : 'Analisis menyeluruh AI sedang berjalan di server.'
-      );
+      if (res.analysis.status === 'completed') {
+        onSyncAiAnalysis(activeDoc.id, res.analysis);
+        onNotify('success', `Analisis menyeluruh "${activeDoc.title}" selesai.`);
+      } else {
+        onNotify(
+          'success',
+          forceRestart
+            ? 'Analisis ulang seluruh dokumen dimulai.'
+            : 'Analisis menyeluruh AI sedang berjalan di server.'
+        );
+      }
     } catch (err) {
       onNotify('info', err instanceof Error ? err.message : 'Gagal memulai analisis AI.');
     } finally {
@@ -211,7 +233,23 @@ export function AnalysisPage({
     if (!activeDoc) return;
     setBusyAction('page_summary');
     try {
-      const { interaction } = await requestPageRangeSummary(activeDoc.id, pageStart, pageEnd, depth);
+      const meta = {
+        title: activeDoc.title,
+        fileName: activeDoc.fileName,
+        fileType: activeDoc.fileType,
+        category: activeDoc.category,
+        totalPages: activeDoc.totalPages,
+        hasArabic: activeDoc.hasArabic,
+        detectedLanguages: activeDoc.detectedLanguages,
+        previewText: activeDoc.previewText,
+      };
+      const { interaction } = await requestPageRangeSummary(
+        activeDoc.id,
+        pageStart,
+        pageEnd,
+        depth,
+        meta
+      );
       setInteractions((prev) => [interaction, ...prev]);
       setActiveTab('interactive');
       onNotify('success', `Ringkasan halaman ${pageStart}–${pageEnd} selesai.`);
@@ -229,12 +267,23 @@ export function AnalysisPage({
     const pageEnd = nextCh ? Math.max(ch.pageNumber, nextCh.pageNumber - 1) : total;
     setBusyAction(`chapter-${ch.id}`);
     try {
+      const meta = {
+        title: activeDoc.title,
+        fileName: activeDoc.fileName,
+        fileType: activeDoc.fileType,
+        category: activeDoc.category,
+        totalPages: activeDoc.totalPages,
+        hasArabic: activeDoc.hasArabic,
+        detectedLanguages: activeDoc.detectedLanguages,
+        previewText: activeDoc.previewText,
+      };
       const { interaction } = await requestChapterAnalysis(
         activeDoc.id,
         ch.title,
         ch.pageNumber,
         Math.min(pageEnd, ch.pageNumber + 20),
-        'menengah'
+        'menengah',
+        meta
       );
       setInteractions((prev) => [interaction, ...prev]);
       setActiveTab('interactive');
@@ -256,7 +305,17 @@ export function AnalysisPage({
     if (!activeDoc) return;
     setBusyAction(payload.action);
     try {
-      const { interaction } = await requestInteractiveAnalysis(activeDoc.id, payload);
+      const meta = {
+        title: activeDoc.title,
+        fileName: activeDoc.fileName,
+        fileType: activeDoc.fileType,
+        category: activeDoc.category,
+        totalPages: activeDoc.totalPages,
+        hasArabic: activeDoc.hasArabic,
+        detectedLanguages: activeDoc.detectedLanguages,
+        previewText: activeDoc.previewText,
+      };
+      const { interaction } = await requestInteractiveAnalysis(activeDoc.id, payload, meta);
       setInteractions((prev) => [interaction, ...prev]);
       onNotify('success', 'Respons analisis interaktif tersimpan.');
     } catch (err) {
@@ -270,7 +329,9 @@ export function AnalysisPage({
     if (!activeDoc) return;
     try {
       const res = await deleteAnalysisInteractionItem(activeDoc.id, id);
-      setInteractions(res.interactions);
+      setInteractions((prev) =>
+        res.interactions.length > 0 ? res.interactions : prev.filter((item) => item.id !== id)
+      );
       onNotify('success', 'Riwayat interaksi dihapus.');
     } catch {
       onNotify('info', 'Gagal menghapus interaksi.');

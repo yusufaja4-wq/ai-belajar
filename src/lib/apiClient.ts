@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { loadDocumentStructureFromFirestore } from './firestoreService';
 import {
   deleteLocalDocument,
   getLocalDocumentJob,
@@ -583,6 +584,137 @@ export async function fetchOriginalFileBlobUrl(docId: string): Promise<string> {
 
 // ---- Stage 4 AI Material Analyzer & Smart Summary Engine API Client ----
 
+export interface ClientDocumentContextMeta {
+  title?: string;
+  fileName?: string;
+  fileType?: 'PDF' | 'DOCX' | 'PPTX' | 'TXT' | 'JPG' | 'PNG';
+  category?: string;
+  totalPages?: number;
+  hasArabic?: boolean;
+  detectedLanguages?: string[];
+  previewText?: string;
+}
+
+interface ClientDocumentContextPayload {
+  title: string;
+  fileName?: string;
+  fileType?: 'PDF' | 'DOCX' | 'PPTX' | 'TXT' | 'JPG' | 'PNG';
+  category?: string;
+  totalPages?: number;
+  hasArabic?: boolean;
+  detectedLanguages?: string[];
+  pages: Array<{
+    pageNumber: number;
+    contentText: string;
+    sectionTitle?: string;
+    hasArabic?: boolean;
+  }>;
+  chapters?: Array<{
+    id?: string;
+    title: string;
+    level?: number;
+    pageNumber: number;
+  }>;
+}
+
+async function buildClientDocumentContext(
+  docId: string,
+  options: {
+    meta?: ClientDocumentContextMeta;
+    pageStart?: number;
+    pageEnd?: number;
+    maxTotalChars?: number;
+  } = {}
+): Promise<ClientDocumentContextPayload | undefined> {
+  const user = auth.currentUser;
+  if (!user) return undefined;
+
+  const localJob = await getLocalDocumentJob(user.uid, docId);
+  const needsInline = isServerlessDocumentMode() || Boolean(localJob);
+  if (!needsInline && !options.meta) return undefined;
+
+  let rawPages: Array<{
+    pageNumber: number;
+    contentText: string;
+    sectionTitle?: string;
+    hasArabic?: boolean;
+  }> = [];
+  let rawChapters: Array<{
+    id?: string;
+    title: string;
+    level?: number;
+    pageNumber: number;
+  }> = [];
+
+  const localStruct = await getLocalDocumentStructure(user.uid, docId);
+  if (localStruct && localStruct.pages.length > 0) {
+    rawPages = localStruct.pages;
+    rawChapters = localStruct.chapters;
+  } else {
+    const fb = await loadDocumentStructureFromFirestore(user.uid, docId).catch(() => null);
+    if (fb && fb.pages.length > 0) {
+      rawPages = fb.pages;
+      rawChapters = fb.chapters;
+    }
+  }
+
+  // Last-resort fallback to document previewText if neither IndexedDB nor subcollection has pages
+  if (rawPages.length === 0 && (localJob?.previewText || options.meta?.previewText)) {
+    const preview = (localJob?.previewText || options.meta?.previewText || '').trim();
+    if (preview) {
+      rawPages = [{ pageNumber: 1, contentText: preview, hasArabic: options.meta?.hasArabic }];
+    }
+  }
+
+  if (rawPages.length === 0) return undefined;
+
+  let selectedPages = rawPages;
+  if (options.pageStart && options.pageEnd) {
+    const sliced = rawPages.filter(
+      (p) => p.pageNumber >= options.pageStart! && p.pageNumber <= options.pageEnd!
+    );
+    if (sliced.length > 0) selectedPages = sliced;
+  }
+
+  // Cap payload safely below Express 1 MB JSON limit & Vercel 4.5 MB body limit
+  const maxChars = options.maxTotalChars ?? 300_000;
+  let usedChars = 0;
+  const boundedPages: ClientDocumentContextPayload['pages'] = [];
+  for (const p of selectedPages) {
+    const text = (p.contentText || '').trim();
+    if (!text) continue;
+    const remaining = maxChars - usedChars;
+    if (remaining <= 0) break;
+    const clipped = text.slice(0, Math.min(28000, remaining));
+    boundedPages.push({
+      pageNumber: p.pageNumber,
+      contentText: clipped,
+      sectionTitle: p.sectionTitle,
+      hasArabic: p.hasArabic,
+    });
+    usedChars += clipped.length;
+  }
+
+  if (boundedPages.length === 0) return undefined;
+
+  return {
+    title: (localJob?.title || options.meta?.title || 'Dokumen').slice(0, 200),
+    fileName: (localJob?.fileName || options.meta?.fileName)?.slice(0, 240),
+    fileType: localJob?.fileType || options.meta?.fileType,
+    category: (localJob?.category || options.meta?.category)?.slice(0, 100),
+    totalPages: Math.max(localJob?.totalPages || 0, options.meta?.totalPages || 0, rawPages.length),
+    hasArabic: Boolean(localJob?.hasArabic ?? options.meta?.hasArabic ?? boundedPages.some((p) => p.hasArabic)),
+    detectedLanguages: localJob?.detectedLanguages || options.meta?.detectedLanguages,
+    pages: boundedPages,
+    chapters: rawChapters.slice(0, 100).map((c) => ({
+      id: c.id,
+      title: (c.title || '').slice(0, 220),
+      level: c.level,
+      pageNumber: c.pageNumber,
+    })),
+  };
+}
+
 export function fetchDocumentAiAnalysis(docId: string) {
   return apiRequest<{
     analysis: FullAiAnalysis | null;
@@ -592,43 +724,74 @@ export function fetchDocumentAiAnalysis(docId: string) {
   }>(`/api/analysis/${encodeURIComponent(docId)}`);
 }
 
-export function startDocumentAiAnalysis(docId: string, forceRestart = false) {
+export async function startDocumentAiAnalysis(
+  docId: string,
+  forceRestart = false,
+  meta?: ClientDocumentContextMeta
+) {
+  const documentContext = await buildClientDocumentContext(docId, {
+    meta,
+    maxTotalChars: 280_000,
+  });
   return apiRequest<{
     analysis: FullAiAnalysis;
     running: boolean;
     aiAvailable: boolean;
   }>(`/api/analysis/${encodeURIComponent(docId)}/start`, {
     method: 'POST',
-    body: { forceRestart },
+    body: { forceRestart, ...(documentContext ? { documentContext } : {}) },
   });
 }
 
-export function requestPageRangeSummary(
+export async function requestPageRangeSummary(
   docId: string,
   pageStart: number,
   pageEnd: number,
-  depth: ExplanationDepth
+  depth: ExplanationDepth,
+  meta?: ClientDocumentContextMeta
 ) {
+  const documentContext = await buildClientDocumentContext(docId, {
+    meta,
+    pageStart,
+    pageEnd,
+    maxTotalChars: 120_000,
+  });
   return apiRequest<{ interaction: AnalysisInteractionItem }>(
     `/api/analysis/${encodeURIComponent(docId)}/page-summary`,
-    { method: 'POST', body: { pageStart, pageEnd, depth } }
+    { method: 'POST', body: { pageStart, pageEnd, depth, ...(documentContext ? { documentContext } : {}) } }
   );
 }
 
-export function requestChapterAnalysis(
+export async function requestChapterAnalysis(
   docId: string,
   chapterTitle: string,
   pageStart: number,
   pageEnd: number,
-  depth: ExplanationDepth
+  depth: ExplanationDepth,
+  meta?: ClientDocumentContextMeta
 ) {
+  const documentContext = await buildClientDocumentContext(docId, {
+    meta,
+    pageStart,
+    pageEnd,
+    maxTotalChars: 140_000,
+  });
   return apiRequest<{ interaction: AnalysisInteractionItem }>(
     `/api/analysis/${encodeURIComponent(docId)}/chapter`,
-    { method: 'POST', body: { chapterTitle, pageStart, pageEnd, depth } }
+    {
+      method: 'POST',
+      body: {
+        chapterTitle,
+        pageStart,
+        pageEnd,
+        depth,
+        ...(documentContext ? { documentContext } : {}),
+      },
+    }
   );
 }
 
-export function requestInteractiveAnalysis(
+export async function requestInteractiveAnalysis(
   docId: string,
   payload: {
     action: InteractiveActionType;
@@ -638,11 +801,18 @@ export function requestInteractiveAnalysis(
     depth?: ExplanationDepth;
     pageStart?: number;
     pageEnd?: number;
-  }
+  },
+  meta?: ClientDocumentContextMeta
 ) {
+  const documentContext = await buildClientDocumentContext(docId, {
+    meta,
+    pageStart: payload.pageStart,
+    pageEnd: payload.pageEnd,
+    maxTotalChars: 180_000,
+  });
   return apiRequest<{ interaction: AnalysisInteractionItem }>(
     `/api/analysis/${encodeURIComponent(docId)}/interact`,
-    { method: 'POST', body: payload }
+    { method: 'POST', body: { ...payload, ...(documentContext ? { documentContext } : {}) } }
   );
 }
 

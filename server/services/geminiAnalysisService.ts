@@ -43,7 +43,7 @@ import type {
   StudyReportSection,
 } from './analysisTypes.ts';
 
-const ANALYSIS_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+const ANALYSIS_MODELS = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
 type AnalysisModel = (typeof ANALYSIS_MODELS)[number];
 let lastUsedModel: AnalysisModel = ANALYSIS_MODELS[0];
 
@@ -142,11 +142,19 @@ async function callGeminiJson<T>(opts: {
         throw new Error('Respons analisis kosong dari layanan AI.');
       }
 
+      const cleanedText = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
       try {
-        const parsed = JSON.parse(rawText) as T;
+        const parsed = JSON.parse(cleanedText) as T;
         lastUsedModel = model;
         return parsed;
       } catch {
+        if (idx < candidates.length - 1) {
+          continue;
+        }
         throw new Error('Format JSON hasil analisis AI tidak valid.');
       }
     } catch (err) {
@@ -178,12 +186,38 @@ function clampStr(val: unknown, maxLen: number): string {
   return String(val ?? '').trim().slice(0, maxLen);
 }
 
-function loadDocumentArtifacts(uid: string, docId: string): {
+export interface InlineDocumentArtifacts {
   job: DocumentJobRecord;
   pages: ExtractedPageRecord[];
   chapters: ChapterItem[];
   chunks: DocumentChunkRecord[];
-} {
+}
+
+function loadDocumentArtifacts(
+  uid: string,
+  docId: string,
+  inlineArtifacts?: InlineDocumentArtifacts
+): InlineDocumentArtifacts {
+  if (inlineArtifacts) {
+    if (inlineArtifacts.pages.length === 0) {
+      throw new Error('Tidak ada teks hasil ekstraksi pada dokumen ini untuk dianalisis.');
+    }
+    const chunks =
+      inlineArtifacts.chunks.length > 0
+        ? inlineArtifacts.chunks
+        : buildChunksFromPages(
+            docId,
+            inlineArtifacts.job.title,
+            inlineArtifacts.pages,
+            inlineArtifacts.chapters
+          );
+    return {
+      job: inlineArtifacts.job,
+      pages: inlineArtifacts.pages,
+      chapters: inlineArtifacts.chapters,
+      chunks,
+    };
+  }
   const job = loadJob(uid, docId);
   if (!job) {
     throw new Error('Dokumen tidak ditemukan pada penyimpanan server akun Anda.');
@@ -205,7 +239,13 @@ function loadDocumentArtifacts(uid: string, docId: string): {
   return { job, pages, chapters, chunks };
 }
 
-function groupChunksIntoBatches(chunks: DocumentChunkRecord[]): DocumentChunkRecord[][] {
+function groupChunksIntoBatches(
+  chunks: DocumentChunkRecord[],
+  opts?: { maxBatchChars?: number; maxChunksPerBatch?: number; maxTotalBatches?: number }
+): DocumentChunkRecord[][] {
+  const maxBatchChars = opts?.maxBatchChars ?? MAX_BATCH_CHARS;
+  const maxChunksPerBatch = opts?.maxChunksPerBatch ?? MAX_CHUNKS_PER_BATCH;
+  const maxTotalBatches = opts?.maxTotalBatches ?? MAX_TOTAL_BATCHES;
   const batches: DocumentChunkRecord[][] = [];
   let current: DocumentChunkRecord[] = [];
   let currentChars = 0;
@@ -214,7 +254,7 @@ function groupChunksIntoBatches(chunks: DocumentChunkRecord[]): DocumentChunkRec
     const size = ch.contentText.length;
     if (
       current.length > 0 &&
-      (currentChars + size > MAX_BATCH_CHARS || current.length >= MAX_CHUNKS_PER_BATCH)
+      (currentChars + size > maxBatchChars || current.length >= maxChunksPerBatch)
     ) {
       batches.push(current);
       current = [];
@@ -225,9 +265,9 @@ function groupChunksIntoBatches(chunks: DocumentChunkRecord[]): DocumentChunkRec
   }
   if (current.length > 0) batches.push(current);
 
-  // If a gigantic book exceeds MAX_TOTAL_BATCHES, merge evenly so 100% of pages remain covered
-  if (batches.length > MAX_TOTAL_BATCHES) {
-    const groupSize = Math.ceil(chunks.length / MAX_TOTAL_BATCHES);
+  // If a gigantic book exceeds maxTotalBatches, merge evenly so 100% of pages remain covered
+  if (batches.length > maxTotalBatches) {
+    const groupSize = Math.ceil(chunks.length / maxTotalBatches);
     const merged: DocumentChunkRecord[][] = [];
     for (let i = 0; i < chunks.length; i += groupSize) {
       merged.push(chunks.slice(i, i + groupSize));
@@ -641,7 +681,11 @@ function dedupeByText<T>(items: T[], keyFn: (x: T) => string, limit: number): T[
 
 export async function runFullDocumentAnalysis(
   record: FullAnalysisRecord,
-  options: { forceRestart?: boolean } = {}
+  options: {
+    forceRestart?: boolean;
+    inlineArtifacts?: InlineDocumentArtifacts;
+    skipPersistence?: boolean;
+  } = {}
 ): Promise<FullAnalysisRecord> {
   if (!isGeminiAnalysisAvailable()) {
     throw new Error(
@@ -649,16 +693,30 @@ export async function runFullDocumentAnalysis(
     );
   }
 
-  const { job, pages, chapters, chunks } = loadDocumentArtifacts(record.uid, record.docId);
-  const batches = groupChunksIntoBatches(chunks);
+  const skipPersist = Boolean(options.skipPersistence);
+  const { job, pages, chapters, chunks } = loadDocumentArtifacts(
+    record.uid,
+    record.docId,
+    options.inlineArtifacts
+  );
+  // On inline serverless execution (Vercel maxDuration), compact into <= 3 batches
+  // so multi-page books finish swiftly inside a single HTTP request.
+  const batches = skipPersist
+    ? groupChunksIntoBatches(chunks, {
+        maxBatchChars: 36000,
+        maxChunksPerBatch: 24,
+        maxTotalBatches: 3,
+      })
+    : groupChunksIntoBatches(chunks);
   const totalPages = Math.max(job.totalPages, pages.length);
   const isIslamic = detectIslamicContext(job, pages);
 
-  if (options.forceRestart) {
+  if (!skipPersist && options.forceRestart) {
     clearBatchDigests(record.uid, record.docId);
   }
 
-  const existingDigests = options.forceRestart ? [] : loadBatchDigests(record.uid, record.docId);
+  const existingDigests =
+    skipPersist || options.forceRestart ? [] : loadBatchDigests(record.uid, record.docId);
   const digestByIdx = new Map<number, AnalysisBatchDigest>();
   for (const d of existingDigests) {
     digestByIdx.set(d.batchIndex, d);
@@ -675,7 +733,7 @@ export async function runFullDocumentAnalysis(
     progressPercent: Math.max(5, Math.round((digestByIdx.size / Math.max(1, batches.length)) * 70)),
     updatedAt: new Date().toISOString(),
   });
-  saveAnalysisRecord(record);
+  if (!skipPersist) saveAnalysisRecord(record);
 
   // ---- MAP PHASE: Analyze EVERY batch across the entire document ----
   for (let idx = 0; idx < batches.length; idx++) {
@@ -691,7 +749,7 @@ export async function runFullDocumentAnalysis(
       progressPercent: Math.min(72, 6 + Math.round((idx / Math.max(1, batches.length)) * 66)),
       updatedAt: new Date().toISOString(),
     });
-    saveAnalysisRecord(record);
+    if (!skipPersist) saveAnalysisRecord(record);
 
     const rawDigest = await callGeminiJson<{
       summary: string;
@@ -811,11 +869,13 @@ ${formatChunksForPrompt(batchChunks)}`,
     };
 
     digestByIdx.set(idx, digest);
-    saveBatchDigests(
-      record.uid,
-      record.docId,
-      Array.from(digestByIdx.values()).sort((a, b) => a.batchIndex - b.batchIndex)
-    );
+    if (!skipPersist) {
+      saveBatchDigests(
+        record.uid,
+        record.docId,
+        Array.from(digestByIdx.values()).sort((a, b) => a.batchIndex - b.batchIndex)
+      );
+    }
   }
 
   const orderedDigests = Array.from(digestByIdx.values()).sort((a, b) => a.batchIndex - b.batchIndex);
@@ -832,7 +892,7 @@ ${formatChunksForPrompt(batchChunks)}`,
     progressPercent: 80,
     updatedAt: new Date().toISOString(),
   });
-  saveAnalysisRecord(record);
+  if (!skipPersist) saveAnalysisRecord(record);
 
   const tocLines = chapters
     .slice(0, 80)
@@ -1095,7 +1155,7 @@ ${boundedDigestJson}`,
     completedAt: nowIso,
   };
 
-  saveAnalysisRecord(completed);
+  if (!skipPersist) saveAnalysisRecord(completed);
   return completed;
 }
 
@@ -1129,9 +1189,11 @@ export async function runPageRangeSummary(
   docId: string,
   pageStart: number,
   pageEnd: number,
-  depth: ExplanationDepth = 'menengah'
+  depth: ExplanationDepth = 'menengah',
+  inlineArtifacts?: InlineDocumentArtifacts,
+  skipPersistence = false
 ): Promise<AnalysisInteractionRecord> {
-  const { job, pages } = loadDocumentArtifacts(uid, docId);
+  const { job, pages } = loadDocumentArtifacts(uid, docId, inlineArtifacts);
   const start = Math.max(1, Math.min(pageStart, pages[pages.length - 1].pageNumber));
   const end = Math.max(start, Math.min(pageEnd, pages[pages.length - 1].pageNumber));
   if (end - start > 15) {
@@ -1184,16 +1246,18 @@ export async function runPageRangeSummary(
     createdAt: new Date().toISOString(),
   };
 
-  saveInteraction(uid, docId, item);
+  if (!skipPersistence) saveInteraction(uid, docId, item);
   return item;
 }
 
 export async function runTargetedChapterAnalysis(
   uid: string,
   docId: string,
-  params: { chapterTitle: string; pageStart: number; pageEnd: number; depth?: ExplanationDepth }
+  params: { chapterTitle: string; pageStart: number; pageEnd: number; depth?: ExplanationDepth },
+  inlineArtifacts?: InlineDocumentArtifacts,
+  skipPersistence = false
 ): Promise<AnalysisInteractionRecord> {
-  const { job, pages } = loadDocumentArtifacts(uid, docId);
+  const { job, pages } = loadDocumentArtifacts(uid, docId, inlineArtifacts);
   const start = Math.max(1, params.pageStart);
   const end = Math.max(start, Math.min(params.pageEnd, start + 24));
   const slice = pages.filter((p) => p.pageNumber >= start && p.pageNumber <= end);
@@ -1236,7 +1300,7 @@ export async function runTargetedChapterAnalysis(
     createdAt: new Date().toISOString(),
   };
 
-  saveInteraction(uid, docId, item);
+  if (!skipPersistence) saveInteraction(uid, docId, item);
   return item;
 }
 
@@ -1251,9 +1315,11 @@ export async function runInteractiveAnalysisAction(
     depth?: ExplanationDepth;
     pageStart?: number;
     pageEnd?: number;
-  }
+  },
+  inlineArtifacts?: InlineDocumentArtifacts,
+  skipPersistence = false
 ): Promise<AnalysisInteractionRecord> {
-  const { job, pages, chunks } = loadDocumentArtifacts(uid, docId);
+  const { job, pages, chunks } = loadDocumentArtifacts(uid, docId, inlineArtifacts);
   const depth = params.depth ?? 'menengah';
 
   let selectedChunks: DocumentChunkRecord[];
@@ -1323,6 +1389,6 @@ export async function runInteractiveAnalysisAction(
     createdAt: new Date().toISOString(),
   };
 
-  saveInteraction(uid, docId, item);
+  if (!skipPersistence) saveInteraction(uid, docId, item);
   return item;
 }

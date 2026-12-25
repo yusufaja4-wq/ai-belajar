@@ -791,6 +791,23 @@ export async function saveAiAnalysisSnapshot(
   }
 }
 
+export async function loadAiAnalysisSnapshot(
+  uid: string,
+  docId: string
+): Promise<Record<string, unknown> | null> {
+  const path = `users/${uid}/analysisResults/ana-${docId}`;
+  try {
+    const snap = await getDoc(doc(db, path));
+    if (!snap.exists()) return null;
+    const raw = snap.data().structuredReportJson;
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function saveStudyNoteDoc(uid: string, note: SummaryNote, isNew: boolean) {
   const path = `users/${uid}/studyNotes/${note.id}`;
   try {
